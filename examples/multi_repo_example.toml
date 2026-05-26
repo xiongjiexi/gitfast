@@ -1,0 +1,23 @@
+# gitfast 多仓库配置示例
+# 这是一个完整的配置文件示例
+# 实际使用时请将路径替换为你自己的仓库路径
+
+repositories = [
+    # 你的主项目
+    "/Users/jesse/code/myTools/gitfast",
+    
+    # 工作项目 1
+    "/Users/jesse/code/work/project-alpha",
+    
+    # 工作项目 2
+    "/Users/jesse/code/work/project-beta",
+    
+    # 个人项目
+    "/Users/jesse/code/personal/my-website",
+    
+    # 开源项目
+    "/Users/jesse/code/opensource/some-project"
+]
+
+# 最后使用的仓库
+last_repository = "/Users/jesse/code/myTools/gitfast"
