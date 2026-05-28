@@ -2,10 +2,10 @@ use crate::app::App;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph};
+use ratatui::widgets::{Block, Borders, List, ListItem, Paragraph};
 use ratatui::Frame;
 
-pub fn draw(f: &mut Frame, area: Rect, app: &App) {
+pub fn draw(f: &mut Frame, area: Rect, app: &mut App) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Min(1), Constraint::Length(1)].as_ref())
@@ -24,7 +24,6 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
         .borders(Borders::ALL);
 
     let mut items = Vec::new();
-    let mut state = ListState::default();
 
     if let Some(commit_list) = &app.commit_list {
         for (i, commit) in commit_list.commits.iter().enumerate() {
@@ -57,7 +56,7 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
         }
 
         if app.selected_commit_index < items.len() {
-            state.select(Some(app.selected_commit_index));
+            app.commit_list_state.select(Some(app.selected_commit_index));
         }
     } else {
         items.push(ListItem::new(Line::from(Span::styled(
@@ -70,7 +69,7 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
         .block(block)
         .highlight_style(Style::default().bg(Color::DarkGray));
 
-    f.render_stateful_widget(list, list_area, &mut state);
+    f.render_stateful_widget(list, list_area, &mut app.commit_list_state);
 
     let help_text = Line::from(vec![
         Span::styled(" [j/k↑↓] Navigate ", Style::default().fg(Color::Gray)),

@@ -17,7 +17,7 @@ pub mod pull_panel;
 pub mod push_panel;
 pub mod status_panel;
 
-pub fn draw_ui(f: &mut Frame, app: &App) {
+pub fn draw_ui(f: &mut Frame, app: &mut App) {
     let chunks = layout::split_main_layout(f.area());
     
     menus::draw_title_bar(f, chunks[0], app);
@@ -56,7 +56,7 @@ pub fn draw_ui(f: &mut Frame, app: &App) {
     draw_status_bar(f, chunks[4], app);
 }
 
-fn draw_log_area(f: &mut Frame, area: Rect, app: &App) {
+fn draw_log_area(f: &mut Frame, area: Rect, app: &mut App) {
     let block = Block::default()
         .title(Span::styled(
             " Log ",
@@ -110,8 +110,15 @@ fn draw_log_area(f: &mut Frame, area: Rect, app: &App) {
         })
         .collect();
 
+    if !log_lines.is_empty() {
+        app.log_list_state
+            .select(Some(log_lines.len().saturating_sub(1)));
+    } else {
+        app.log_list_state.select(None);
+    }
+
     let list = List::new(log_lines).block(block);
-    f.render_widget(list, area);
+    f.render_stateful_widget(list, area, &mut app.log_list_state);
 }
 
 fn draw_status_bar(f: &mut Frame, area: Rect, app: &App) {

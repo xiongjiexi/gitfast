@@ -97,9 +97,10 @@ last_repository = "/Users/jesse/code/gitfast"
 | 分屏布局 | `ui/layout.rs` | 计算分屏布局：顶部标题栏 + 菜单栏 + 操作区（60%）+ 日志区（40%）+ 底部状态栏 |
 | 菜单栏 | `ui/menus.rs` | 顶部数字菜单栏渲染：`[1]分支 [2]Pull [3]Push [4]Log [5]多仓库` |
 | 分支面板 | `ui/branch_panel.rs` | 分支列表展示（当前分支高亮）、操作菜单（切换/新建/删除/合并/变基）、补全输入框 |
-| Log 面板 | `ui/log_panel.rs` | 左侧 commit 列表、右侧详情（作者/日期/message）、Enter 展开 diff（syntect 高亮） |
+| Log 面板 | `ui/log_panel.rs` | 左侧 commit 列表（持久化 ListState 支持滚动）、右侧详情（作者/日期/message）、Enter 展开 diff（syntect 高亮） |
 | 多仓库面板 | `ui/multi_repo.rs` | 仓库列表（名称/分支/状态）、折叠/展开、展开后显示分支信息和快捷操作按钮、切换到此仓库功能 |
 | 确认对话框 | `ui/confirm_dialog.rs` | 危险操作确认弹窗（删除分支、force push 等），聚焦"确认"/"取消"按钮 |
+| 输入对话框 | `ui/input_dialog.rs` | 通用文本输入弹窗，支持动态标题和提示语，用于新建分支名输入、仓库路径输入等场景 |
 | 补全弹出框 | `ui/completion.rs` | 分支名/远程名补全弹出框，基于 nucleo 模糊匹配，上下键选择，Enter 确认 |
 | 跨平台适配 | `platform/mod.rs` + `unix.rs` + `windows.rs` | Unix: SIGWINCH 信号处理；Windows: ConPTY + ANSI 支持检查 |
 | 日志缓冲区 | `utils/logger.rs` | Ring Buffer（限制 500 行），供日志区渲染；支持追加（实时流式写入）和清空 |
@@ -165,24 +166,42 @@ last_repository = "/Users/jesse/code/gitfast"
 ```rust
 /// 应用视图状态
 enum AppView {
-    BranchPanel,   // 分支管理
-    PullPanel,     // Pull 操作
-    PushPanel,     // Push 操作
-    LogPanel,      // Log 查看
-    MultiRepo,     // 多仓库管理
-    Settings,      // 设置
+    BranchPanel,    // 分支管理
+    PullPanel,      // Pull 操作
+    PushPanel,      // Push 操作
+    LogPanel,       // Log 查看
+    MultiRepo,      // 多仓库管理
+    ConfirmDialog,  // 确认对话框
+    InputDialog,    // 输入对话框
 }
 
 /// 应用主状态
 struct App {
     current_view: AppView,
     current_repo_path: PathBuf,
-    repos: Vec<RepoConfig>,
     config: Config,
-    branch_list: Vec<BranchInfo>,
-    log_entries: Vec<CommitInfo>,
-    log_buffer: RingBuffer<String>,
-    completion: CompletionState,
+    repo_status: Option<RepoStatus>,
+    branch_list: Option<BranchList>,
+    commit_list: Option<CommitList>,
+    log_buffer: LogBuffer,
+    should_quit: bool,
+    selected_branch_index: usize,
+    selected_commit_index: usize,
+    selected_repo_index: usize,
+    repo_statuses: Vec<RepoStatus>,
+    show_remote_branches: bool,
+    // 确认对话框
+    confirm_dialog_message: Option<String>,
+    confirm_callback: Option<Box<dyn Fn(&mut App) -> Result<()>>>,
+    // 输入对话框
+    input_dialog_title: Option<String>,
+    input_dialog_prompt: Option<String>,
+    input_dialog_content: String,
+    input_dialog_callback: Option<Box<dyn Fn(&mut App, &str) -> Result<()>>>,
+    previous_view: AppView,
+    // 列表滚动状态（持久化保持滚动偏移）
+    log_list_state: ListState,       // 日志区自动滚动到底部
+    commit_list_state: ListState,    // Log 面板 commit 列表滚动状态
 }
 
 /// 仓库配置
@@ -213,8 +232,7 @@ struct RepoStatus {
     is_clean: bool,
     ahead: usize,
     behind: usize,
-    changed_files: Vec<String>,
-    expanded: bool,
+    changed_files: Vec<FileStatus>,
 }
 
 /// Commit 信息
@@ -605,6 +623,91 @@ origin/main
 
 ---
 
+### 确认对话框 — 组件设计
+
+确认对话框用于危险操作执行前的二次确认，防止用户误操作。
+
+**数据结构**（App 中的相关字段）：
+
+```rust
+confirm_dialog_message: Option<String>,                    // 对话框提示消息
+confirm_callback: Option<Box<dyn Fn(&mut App) -> Result<()>>>,  // 确认后的回调
+```
+
+**核心方法**：
+
+- `show_confirm(message, callback)` — 显示确认对话框，设置消息和确认回调
+- `confirm()` — 执行确认回调，然后关闭对话框并返回主面板
+- `cancel_confirm()` — 取消操作，清理状态并返回主面板
+
+**键盘绑定**：
+
+| 快捷键 | 功能 |
+| --- | --- |
+| `Enter` | 确认执行操作 |
+| `Esc` | 取消并关闭对话框 |
+
+**使用场景**：
+
+- 删除本地分支时：`"Are you sure you want to delete branch 'xxx'?"`
+- 删除仓库时：`"Are you sure you want to remove 'xxx' from the list?"`
+
+---
+
+### 输入对话框 — 组件设计
+
+输入对话框是一个通用的文本输入组件，通过动态标题和提示语适配不同操作场景。
+
+**数据结构**（App 中的相关字段）：
+
+```rust
+input_dialog_title: Option<String>,                         // 对话框标题（显示在边框上）
+input_dialog_prompt: Option<String>,                        // 提示文本（显示在输入框上方）
+input_dialog_content: String,                               // 用户输入的文本内容
+input_dialog_callback: Option<Box<dyn Fn(&mut App, &str) -> Result<()>>>,  // 提交回调
+previous_view: AppView,                                     // 打开对话框前的视图，用于取消时恢复
+```
+
+**核心方法**：
+
+- `show_input_dialog(title, prompt, callback)` — 显示输入对话框，同时设置标题、提示语和提交回调
+- `submit_input()` — 执行提交回调，然后关闭对话框并恢复之前视图
+- `cancel_input()` — 取消输入，清理所有状态并恢复之前视图
+- `push_input_char(c)` / `pop_input_char()` — 字符输入和删除
+
+**UI 渲染**（`input_dialog.rs`）：
+
+```
+┌─ 标题（input_dialog_title）──────────────────────────────┐
+│                                                          │
+│  提示语（input_dialog_prompt）                           │
+│                                                          │
+│  用户输入内容_                                           │
+│                                                          │
+│  [Enter] Confirm    [Esc] Cancel                         │
+└──────────────────────────────────────────────────────────┘
+```
+
+**键盘绑定**：
+
+| 快捷键 | 功能 |
+| --- | --- |
+| `Enter` | 提交输入，执行回调 |
+| `Esc` | 取消并关闭对话框 |
+| `Backspace` | 删除最后一个字符 |
+| 可打印字符 | 追加到输入内容 |
+
+**动态提示语配置**（不同场景传入不同的 prompt）：
+
+| 触发快捷键 | 标题 | 提示语 |
+| --- | --- | --- |
+| 分支面板 `n` | "New Branch Name" | "Please enter new branch name:" |
+| 多仓库面板 `a` | "Add Repository" | "Enter repository path:" |
+
+> **重要**：`input_dialog_prompt` 字段确保提示语根据操作场景动态显示，而非硬编码固定文本。此前曾存在一个 bug——输入对话框的提示语被硬编码为 `"Enter repository path:"`，导致在按 `n` 创建新分支时也错误地显示此提示。修复方式为新增 `input_dialog_prompt` 字段，并在各调用点传入对应的提示语。
+
+---
+
 ### 全局键盘绑定（汇总）
 
 | 快捷键 | 作用域 | 功能 |
@@ -639,6 +742,8 @@ origin/main
 5. **错误展示**：git 命令执行失败时，stderr 内容高亮显示在日志区（可用红色）；同时底部状态栏显示错误摘要
 6. **操作搜索实时性**：输入 `/` 后即时响应，每输入一个字符立即更新补全候选列表（debounce 50ms 避免过于频繁）
 7. **分支名补全数据源**：进入分支相关面板时预加载所有本地+远程分支名，后续输入时直接从内存匹配，无需重新读取
+8. **日志区自动滚动**：使用 ratatui `ListState` 持久化保存在 `App` 中，通过 `state.select(Some(last_index))` 让 List widget 自动将最新日志条目滚动到可见区域。若 `ListState` 每帧重新创建（`ListState::default()`），则滚动偏移会重置为 0，导致新日志无法显示
+9. **Commit Log 列表滚动**：同理，Log 面板的 commit 列表使用持久化的 `commit_list_state` 保持滚动偏移，确保上下键导航时高亮项始终在可见区域内
 
 ## 目录结构
 
@@ -666,6 +771,7 @@ gitfast/
 │   │   ├── log_panel.rs         # [NEW] Log 面板
 │   │   ├── multi_repo.rs        # [NEW] 多仓库管理面板（含切换功能）
 │   │   ├── confirm_dialog.rs    # [NEW] 危险操作确认弹窗
+│   │   ├── input_dialog.rs       # [NEW] 通用文本输入弹窗
 │   │   └── completion.rs        # [NEW] 补全弹出框
 │   └── utils/
 │       ├── mod.rs              # [NEW] utils 模块声明
@@ -686,9 +792,280 @@ gitfast/
 9. **实现 UI 布局**：实现 ui/layout.rs 和 ui/menus.rs，分屏布局（操作区 60% + 日志区 40%）和顶部数字菜单栏
 10. **实现分支面板**：实现 ui/branch_panel.rs，分支列表展示、切换/新建/删除/合并/变基操作菜单
 11. **实现 Pull/Push 面板**：实现 ui/pull_panel.rs 和 ui/push_panel.rs，Pull/Push 操作面板，含选项勾选和危险操作确认
-12. **实现 Log 面板**：实现 ui/log_panel.rs，左右分栏 Log 面板，左侧 commit 列表，右侧详情，支持 syntect 语法高亮
+12. **实现 Log 面板**：实现 ui/log_panel.rs，左右分栏 Log 面板，左侧 commit 列表（持久化 ListState 支持上下键滚动），右侧详情，支持 syntect 语法高亮
 13. **实现多仓库面板**：实现 ui/multi_repo.rs，多仓库管理面板，支持添加仓库、折叠/展开、切换到此仓库功能
 14. **实现补全和确认对话框**：实现 ui/completion.rs 和 ui/confirm_dialog.rs，nucleo 模糊补全弹出框和危险操作确认对话框
 15. **实现事件循环**：实现 event.rs，键盘事件捕获与分发，全局键盘绑定，集成所有面板的交互逻辑
 16. **实现主入口**：实现 main.rs，初始化 crossterm terminal，进入 alternate screen，启动主 event loop，处理程序退出清理
 17. **测试和打磨**：整体测试所有功能，修复 bug，优化渲染性能，调整 UI 细节
+
+---
+
+## Bug 修复记录
+
+### 修复 001：输入新分支名 / 删除分支时 tokio runtime 嵌套 panic
+
+#### 问题描述
+
+当用户在分支面板按下 `n`（新建分支）或 `d`（删除分支）时，TUI 会弹出输入对话框或确认对话框。用户在输入框中输入分支名后按回车提交，程序立即发生 panic 崩溃，错误信息如下：
+
+```
+thread 'main' panicked at src/event.rs:181:24:
+Cannot start a runtime from within a runtime. This happens because a function (like `block_on`) attempted to block the current thread while the thread is being used to drive asynchronous tasks.
+```
+
+影响的操作：
+- 新建分支（输入分支名后按回车）
+- 删除分支（确认对话框中按回车）
+- 状态面板中暂存/取消暂存文件（后续已用相同方式修复）
+
+#### 根因分析
+
+问题的根源在于 **tokio 运行时的嵌套使用**。整个调用链如下：
+
+1. `main.rs` 中使用 `#[tokio::main]` 宏创建了一个 tokio 异步运行时，整个应用的生命周期都在该运行时内执行：
+
+```rust
+// src/main.rs
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn Error>> {
+    let mut terminal = ratatui::init();
+    let mut app = App::new()?;
+    let res = run_app(&mut terminal, &mut app).await; // ← 在 tokio runtime 中
+    // ...
+}
+
+async fn run_app(...) -> Result<(), Box<dyn Error>> {
+    loop {
+        terminal.draw(|f| draw_ui(f, app))?;
+        if event::handle_events(app).await? {  // ← 在 tokio runtime 中
+            break;
+        }
+    }
+    Ok(())
+}
+```
+
+2. 事件处理函数 `handle_events` 是 `async` 的，通过 `.await` 在运行时内执行。当用户处于 `InputDialog` 视图时，按键事件被路由到同步函数 `handle_input_dialog_keys`：
+
+```rust
+// src/event.rs
+async fn handle_key_event(app: &mut App, key: KeyEvent) -> Result<bool> {
+    match app.current_view {
+        // ...
+        AppView::InputDialog => {
+            return handle_input_dialog_keys(app, key); // ← 同步函数
+        }
+        // ...
+    }
+}
+
+fn handle_input_dialog_keys(app: &mut App, key: KeyEvent) -> Result<bool> {
+    match (key.code, key.modifiers) {
+        (KeyCode::Enter, KeyModifiers::NONE) => {
+            app.submit_input()?; // ← 同步执行回调
+        }
+        // ...
+    }
+    Ok(false)
+}
+```
+
+3. `submit_input()` 会取出之前注册的同步回调并立即执行：
+
+```rust
+// src/app.rs
+pub fn submit_input(&mut self) -> Result<()> {
+    let content = self.input_dialog_content.clone();
+    if let Some(callback) = self.input_dialog_callback.take() {
+        callback(self, &content)?; // ← 同步执行回调
+    }
+    // ...
+}
+```
+
+4. 回调内部试图通过 `tokio::runtime::Handle::current().block_on()` 来执行异步的 git 操作。但此时调用栈仍在 tokio 运行时所在的线程上（因为是从 `run_app` 的 `.await` 调用链下来的），tokio 不允许在运行时内部再次调用 `block_on`，因此直接 panic。
+
+```rust
+// 修复前 — 有问题的代码
+let rt = tokio::runtime::Handle::current();
+rt.block_on(async {           // ← PANIC! 在 tokio runtime 线程上调用 block_on
+    match exec::execute_git_command(...).await { ... }
+});
+```
+
+**为什么分支切换（checkout）不受影响？** 因为分支切换的逻辑直接写在 async 函数 `handle_branch_panel_keys` 中，使用 `.await` 调用异步 git 执行函数，而不是通过同步回调间接调用。这种方式是 tokio 运行时支持的合法用法。
+
+#### 调用链总结
+
+```
+#[tokio::main]                        ← tokio runtime 创建
+  └── run_app().await                 ← 在 runtime 线程上
+       └── handle_events().await      ← 在 runtime 线程上
+            └── handle_key_event().await  ← 在 runtime 线程上
+                 └── handle_input_dialog_keys()  ← 同步函数，但在 runtime 线程上
+                      └── app.submit_input()     ← 同步函数
+                           └── callback()        ← 同步回调
+                                └── Handle::current().block_on()  ← 💥 PANIC!
+```
+
+#### 修复方案
+
+使用 `tokio::task::block_in_place` 包裹 `block_on` 调用。`block_in_place` 的作用是通知 tokio 运行时："当前任务即将执行阻塞操作"，运行时会将该任务所在的线程从工作线程池中临时移出，从而允许内部安全地调用 `block_on` 来驱动新的异步任务。
+
+修复后的代码模式：
+
+```rust
+tokio::task::block_in_place(|| {
+    tokio::runtime::Handle::current().block_on(async {
+        match exec::execute_git_command(...).await { ... }
+    });
+});
+```
+
+#### 修改文件与位置
+
+**文件**：[`src/event.rs`](file:///Users/jesse/code/myTools/gitfast/src/event.rs)
+
+共修改 4 处，均将 `let rt = tokio::runtime::Handle::current(); rt.block_on(async { ... });` 替换为 `tokio::task::block_in_place(|| { tokio::runtime::Handle::current().block_on(async { ... }) });`：
+
+| 位置 | 行号范围 | 操作 | 说明 |
+| --- | --- | --- | --- |
+| 分支新建回调 | 第 192–227 行 | `n` 键 → 输入新分支名 | 用户输入分支名后执行 `git branch` |
+| 分支删除回调 | 第 252–287 行 | `d` 键 → 确认删除 | 用户确认后执行 `git branch -d` |
+| 状态面板 - 暂存文件 | 第 437–460 行 | Enter 键暂存文件 | 执行 `git add` |
+| 状态面板 - 取消暂存 | 第 407–433 行 | Enter 键取消暂存 | 执行 `git reset HEAD` |
+
+**注意**：Pull 面板（`handle_pull_panel_keys`）中的 git 操作（fetch、pull）以及分支切换操作（checkout）均已在 async 函数中直接使用 `.await`，不受此问题影响，无需修改。
+
+#### 验证结果
+
+修复后执行 `cargo build` 编译成功，无任何错误。运行 `cargo run` 后测试新建分支和删除分支功能，不再出现 panic，git 命令正常执行。
+
+### 修复 002：下方日志窗口和 Commit Log 面板不滚动显示
+
+#### 问题描述
+
+下方的"Log"日志区域（位于屏幕底部约 40% 高度处）不会自动滚动。当 git 命令输出较多行时，新增的日志条目在可见区域之外，用户无法看到最新的执行结果。同样，[4] Log 面板中的 Commit 列表在上下键导航时，高亮选中项也可能滚出可视区域。
+
+#### 根因分析
+
+有两个独立的根因：
+
+**1. 日志区（draw_log_area）**
+
+在 [`src/ui/mod.rs`](file:///Users/jesse/code/myTools/gitfast/src/ui/mod.rs) 的 `draw_log_area` 函数中，日志条目被渲染为 `List` widget，但调用的是 `f.render_widget(list, area)` 而非 `f.render_stateful_widget()`。没有 `ListState` 意味着 List widget 无法跟踪滚动偏移量，始终从第一个条目开始渲染。当日志条目超过可视区域高度时，超出的条目被截断，用户无法看到最新输出。
+
+**2. Log 面板 Commit 列表（log_panel.rs）**
+
+在 [`src/ui/log_panel.rs`](file:///Users/jesse/code/myTools/gitfast/src/ui/log_panel.rs) 的 `draw` 函数中，虽然使用了 `render_stateful_widget`，但 `ListState` 是每帧重新创建的局部变量：
+
+```rust
+let mut state = ListState::default(); // ← 每帧重建，offset 重置为 0
+```
+
+ratatui 的 `ListState` 在渲染时会根据 `selected` 索引自动调整内部的 `offset` 字段，确保选中项可见。但由于 `state` 是函数局部变量，渲染结束后即被丢弃。下一帧重新调用 `ListState::default()` 时，`offset` 又回到 0，导致滚动偏移无法跨帧保持。
+
+#### 修复方案
+
+**在 `App` 结构体中添加两个持久化的 `ListState` 字段：**
+
+```rust
+// src/app.rs — App struct 新增字段
+pub log_list_state: ListState,       // 日志区自动滚动到底部
+pub commit_list_state: ListState,    // Log 面板 commit 列表滚动状态
+```
+
+**日志区自动滚动**：`draw_log_area` 改为使用 `render_stateful_widget`，并在每帧渲染前通过 `state.select(Some(last_index))` 选中最后一条日志，使 ratatui 自动将 offset 调整到可见范围：
+
+```rust
+// src/ui/mod.rs — draw_log_area
+if !log_lines.is_empty() {
+    app.log_list_state.select(Some(log_lines.len().saturating_sub(1)));
+}
+let list = List::new(log_lines).block(block);
+f.render_stateful_widget(list, area, &mut app.log_list_state);
+```
+
+**Commit 列表**：`log_panel::draw` 直接使用 `app.commit_list_state` 替代局部创建的 `ListState`，使滚动偏移在帧之间保持：
+
+```rust
+// src/ui/log_panel.rs
+app.commit_list_state.select(Some(app.selected_commit_index));
+// ...
+f.render_stateful_widget(list, list_area, &mut app.commit_list_state);
+```
+
+#### 修改文件与位置
+
+| 文件 | 修改内容 |
+| --- | --- |
+| `src/app.rs` | 新增 `log_list_state: ListState` 和 `commit_list_state: ListState` 字段，在 `new()` 中初始化为 `ListState::default()` |
+| `src/ui/mod.rs` | `draw_ui` 签名改为 `&mut App`，`draw_log_area` 使用 `render_stateful_widget` + 自动选中最后一条日志 |
+| `src/ui/log_panel.rs` | `draw` 签名改为 `&mut App`，使用 `app.commit_list_state` 替代局部 `ListState` |
+
+#### 验证结果
+
+修复后执行 `cargo build` 编译成功，无错误。日志区自动滚动到最新条目，Commit Log 面板的上下导航也能正确保持滚动位置。
+
+## 更新日志
+
+### 2026-05-26 — 日志面板 Info 消息字体颜色优化
+
+#### 问题描述
+
+日志面板（Log Area）中，Info 级别日志的消息文本颜色在白色终端背景下显示效果不佳。
+
+具体表现为：
+
+- **消息文本**：Info 级别的消息文本原使用 `Color::White` 作为前景色。在黑色终端背景下显示正常，但在白色终端背景下完全不可见。
+- **时间戳文本**：时间戳使用 `Color::DarkGray`，在白色背景下呈现灰色，视觉效果偏暗。
+
+两者叠加导致整体信息行在白色背景下难以辨认。
+
+#### 各日志级别颜色现状分析
+
+| 日志级别 | 标签样式 | 消息文本颜色 | 白底可见 | 黑底可见 |
+| --- | --- | --- | --- | --- |
+| Error | 黑字 + 红底 | Red | ✅ | ✅ |
+| Command | 黑字 + 绿底 | Green | ✅ | ✅ |
+| Info | 黑字 + 青底 | White（改前）→ Blue（改后） | ❌ → ✅ | ✅ → ✅ |
+
+日志级别标签（ERR / CMD / INFO）采用"黑色前景 + 彩色背景"的设计方案，在白色和黑色背景下均可清晰辨识，无需调整。
+
+消息文本颜色方面，Error（红色）和 Command（绿色）在两种背景下均能保持良好可见性，仅 Info 级别的 `Color::White` 存在白底不可见的问题。
+
+#### 修改方案
+
+将 Info 级别日志的消息文本颜色从 `Color::White` 更换为 `Color::Blue`。
+
+**选择蓝色的理由：**
+
+1. **双背景兼容**：蓝色在白色和黑色背景下均具有足够的对比度，确保文字清晰可读。
+2. **语义区分**：蓝色与 Error 的红色、Command 的绿色形成明确区分，用户可快速通过颜色识别日志类型。
+3. **行业惯例**：蓝色在终端应用中常被用于表示信息性消息，符合用户直觉。
+
+#### 涉及文件
+
+| 文件 | 修改内容 |
+| --- | --- |
+| `src/ui/mod.rs` 第 105 行 | `LogLevel::Info => Style::default().fg(Color::White)` → `Style::default().fg(Color::Blue)` |
+
+#### 代码变更
+
+```diff
+// src/ui/mod.rs — draw_log_area 函数内
+
+     let msg_style = match entry.level {
+         LogLevel::Error => Style::default().fg(Color::Red),
+         LogLevel::Command => Style::default().fg(Color::Green),
+-        LogLevel::Info => Style::default().fg(Color::White),
++        LogLevel::Info => Style::default().fg(Color::Blue),
+     };
+```
+
+#### 影响范围
+
+- **向后兼容**：仅修改颜色值，不影响任何数据结构或交互逻辑。
+- **编译验证**：已通过 `cargo check` 编译检查，无新增错误或警告。
+- **运行时效果**：日志面板中所有 Info 级别消息将以蓝色文字渲染，在白色和黑色终端主题下均可清晰阅读。

@@ -519,11 +519,9 @@ async fn handle_pull_panel_keys(app: &mut App, key: KeyEvent) -> Result<()> {
     match (key.code, key.modifiers) {
         (KeyCode::Tab, KeyModifiers::NONE) => {
             app.pull_active_panel = match app.pull_active_panel {
-                PullActivePanel::Local => {
-                    app.pull_selected_remote_branch_index = 0;
-                    PullActivePanel::Remote
-                }
-                PullActivePanel::Remote => PullActivePanel::Local,
+                PullActivePanel::Local => PullActivePanel::RemoteRepo,
+                PullActivePanel::RemoteRepo => PullActivePanel::RemoteBranch,
+                PullActivePanel::RemoteBranch => PullActivePanel::Local,
             };
         }
         (KeyCode::Down | KeyCode::Char('j'), KeyModifiers::NONE) => {
@@ -534,7 +532,17 @@ async fn handle_pull_panel_keys(app: &mut App, key: KeyEvent) -> Result<()> {
                         app.pull_selected_local_index += 1;
                     }
                 }
-                PullActivePanel::Remote => {
+                PullActivePanel::RemoteRepo => {
+                    let remote_count = app.pull_remote_list.len();
+                    if remote_count > 0
+                        && app.pull_selected_remote_index < remote_count - 1
+                    {
+                        app.pull_selected_remote_index += 1;
+                        app.pull_selected_remote_branch_index = 0;
+                        app.refresh_pull_remote_branches();
+                    }
+                }
+                PullActivePanel::RemoteBranch => {
                     let remote_count = app.pull_remote_branches.len();
                     if remote_count > 0
                         && app.pull_selected_remote_branch_index < remote_count - 1
@@ -551,7 +559,14 @@ async fn handle_pull_panel_keys(app: &mut App, key: KeyEvent) -> Result<()> {
                         app.pull_selected_local_index -= 1;
                     }
                 }
-                PullActivePanel::Remote => {
+                PullActivePanel::RemoteRepo => {
+                    if app.pull_selected_remote_index > 0 {
+                        app.pull_selected_remote_index -= 1;
+                        app.pull_selected_remote_branch_index = 0;
+                        app.refresh_pull_remote_branches();
+                    }
+                }
+                PullActivePanel::RemoteBranch => {
                     if app.pull_selected_remote_branch_index > 0 {
                         app.pull_selected_remote_branch_index -= 1;
                     }
@@ -559,7 +574,9 @@ async fn handle_pull_panel_keys(app: &mut App, key: KeyEvent) -> Result<()> {
             }
         }
         (KeyCode::Left | KeyCode::Char('h'), KeyModifiers::NONE) => {
-            if app.pull_active_panel == PullActivePanel::Remote {
+            if app.pull_active_panel == PullActivePanel::RemoteRepo
+                || app.pull_active_panel == PullActivePanel::RemoteBranch
+            {
                 let remote_count = app.pull_remote_list.len();
                 if remote_count > 0 && app.pull_selected_remote_index < remote_count - 1 {
                     app.pull_selected_remote_index += 1;
@@ -569,7 +586,9 @@ async fn handle_pull_panel_keys(app: &mut App, key: KeyEvent) -> Result<()> {
             }
         }
         (KeyCode::Right | KeyCode::Char('l'), KeyModifiers::NONE) => {
-            if app.pull_active_panel == PullActivePanel::Remote {
+            if app.pull_active_panel == PullActivePanel::RemoteRepo
+                || app.pull_active_panel == PullActivePanel::RemoteBranch
+            {
                 if app.pull_selected_remote_index > 0 {
                     app.pull_selected_remote_index -= 1;
                     app.pull_selected_remote_branch_index = 0;
@@ -621,11 +640,6 @@ async fn handle_pull_panel_keys(app: &mut App, key: KeyEvent) -> Result<()> {
             app.refresh_pull_remotes();
         }
         (KeyCode::Enter, KeyModifiers::NONE) => {
-            if app.pull_active_panel == PullActivePanel::Remote {
-                app.pull_active_panel = PullActivePanel::Local;
-                return Ok(());
-            }
-
             if let (Some(local_branch), Some((remote, remote_branch))) =
                 (app.get_selected_local_branch_name(), app.get_selected_remote_branch_name())
             {

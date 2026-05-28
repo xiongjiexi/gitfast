@@ -168,8 +168,8 @@ fn draw_remote_panel(f: &mut Frame, area: Rect, app: &App) {
         .constraints([Constraint::Length(3), Constraint::Min(1)])
         .split(area);
 
-    let is_active = app.pull_active_panel == PullActivePanel::Remote;
-    let border_color = if is_active {
+    let is_repo_active = app.pull_active_panel == PullActivePanel::RemoteRepo;
+    let repo_border_color = if is_repo_active {
         Color::Cyan
     } else {
         Color::DarkGray
@@ -179,15 +179,19 @@ fn draw_remote_panel(f: &mut Frame, area: Rect, app: &App) {
         .title(Span::styled(
             " Remote Repositories ",
             Style::default()
-                .fg(if is_active { Color::Yellow } else { Color::Gray })
-                .add_modifier(if is_active {
+                .fg(if is_repo_active {
+                    Color::Yellow
+                } else {
+                    Color::Gray
+                })
+                .add_modifier(if is_repo_active {
                     Modifier::BOLD
                 } else {
                     Modifier::default()
                 }),
         ))
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(border_color));
+        .border_style(Style::default().fg(repo_border_color));
 
     let mut remote_items = Vec::new();
     let mut remote_state = ListState::default();
@@ -198,12 +202,18 @@ fn draw_remote_panel(f: &mut Frame, area: Rect, app: &App) {
             Style::default().fg(Color::DarkGray),
         ))));
     } else {
-        for remote in &app.pull_remote_list {
-            let style = Style::default().fg(if is_active {
-                Color::Yellow
+        for (i, remote) in app.pull_remote_list.iter().enumerate() {
+            let style = if i == app.pull_selected_remote_index && is_repo_active {
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD)
             } else {
-                Color::White
-            });
+                Style::default().fg(if is_repo_active {
+                    Color::White
+                } else {
+                    Color::Gray
+                })
+            };
             remote_items.push(ListItem::new(Line::from(vec![
                 Span::styled("  ", Style::default()),
                 Span::styled(remote, style),
@@ -221,19 +231,30 @@ fn draw_remote_panel(f: &mut Frame, area: Rect, app: &App) {
 
     f.render_stateful_widget(remote_list, inner_chunks[0], &mut remote_state);
 
+    let is_branch_active = app.pull_active_panel == PullActivePanel::RemoteBranch;
+    let branch_border_color = if is_branch_active {
+        Color::Cyan
+    } else {
+        Color::DarkGray
+    };
+
     let branch_block = Block::default()
         .title(Span::styled(
             " Remote Branches ",
             Style::default()
-                .fg(if is_active { Color::Yellow } else { Color::Gray })
-                .add_modifier(if is_active {
+                .fg(if is_branch_active {
+                    Color::Yellow
+                } else {
+                    Color::Gray
+                })
+                .add_modifier(if is_branch_active {
                     Modifier::BOLD
                 } else {
                     Modifier::default()
                 }),
         ))
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(border_color));
+        .border_style(Style::default().fg(branch_border_color));
 
     let mut branch_items = Vec::new();
     let mut branch_state = ListState::default();
@@ -261,13 +282,17 @@ fn draw_remote_panel(f: &mut Frame, area: Rect, app: &App) {
 
         for (i, branch) in filtered.iter().enumerate() {
             let branch_style = if i == app.pull_selected_remote_branch_index
-                && is_active
+                && is_branch_active
             {
                 Style::default()
                     .fg(Color::Yellow)
                     .add_modifier(Modifier::BOLD)
             } else {
-                Style::default().fg(Color::White)
+                Style::default().fg(if is_branch_active {
+                    Color::White
+                } else {
+                    Color::Gray
+                })
             };
 
             branch_items.push(ListItem::new(Line::from(vec![
@@ -276,7 +301,9 @@ fn draw_remote_panel(f: &mut Frame, area: Rect, app: &App) {
             ])));
         }
 
-        if is_active && app.pull_selected_remote_branch_index < branch_items.len() {
+        if is_branch_active
+            && app.pull_selected_remote_branch_index < branch_items.len()
+        {
             branch_state.select(Some(app.pull_selected_remote_branch_index));
         }
     }
@@ -291,7 +318,8 @@ fn draw_remote_panel(f: &mut Frame, area: Rect, app: &App) {
 fn draw_help(f: &mut Frame, area: Rect, app: &App) {
     let active_panel_text = match app.pull_active_panel {
         PullActivePanel::Local => "Local",
-        PullActivePanel::Remote => "Remote",
+        PullActivePanel::RemoteRepo => "Remote Repo",
+        PullActivePanel::RemoteBranch => "Remote Branch",
     };
 
     let mut spans = vec![

@@ -2,6 +2,7 @@ use crate::config::Config;
 use crate::git::{BranchList, CommitList, RepoStatus};
 use crate::utils::LogBuffer;
 use anyhow::Result;
+use ratatui::widgets::ListState;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +59,9 @@ pub struct App {
     pub pull_remote_list: Vec<String>,
     pub pull_remote_branches: Vec<String>,
     pub pull_is_loading: bool,
+
+    pub log_list_state: ListState,
+    pub commit_list_state: ListState,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,7 +81,8 @@ pub enum StatusViewMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PullActivePanel {
     Local,
-    Remote,
+    RemoteRepo,
+    RemoteBranch,
 }
 
 impl App {
@@ -154,6 +159,8 @@ impl App {
             pull_remote_list: Vec::new(),
             pull_remote_branches: Vec::new(),
             pull_is_loading: false,
+            log_list_state: ListState::default(),
+            commit_list_state: ListState::default(),
         })
     }
 
